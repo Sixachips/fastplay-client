@@ -373,9 +373,8 @@ fn end_anchor(tiles: &[LaidTile], index: usize, right_end: bool) -> Option<EndAn
     })
 }
 
-/// Lay out a nonempty chain. `None` means the snapshot does not contain enough
-/// valid metadata to locate the opener; the view can then use its linear
-/// compatibility renderer rather than inventing a centre.
+/// Lay out a nonempty chain. `None` means the snapshot does not contain valid
+/// opening geometry; the view reports that instead of inventing a centre.
 pub fn layout_chain(
     board: &[PublicTile],
     opening_index: usize,

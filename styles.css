@@ -430,7 +430,6 @@ input[type="text"]:focus { outline: 2px solid var(--primary); outline-offset: 1p
     text-align: center;
 }
 
-.ends { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .end {
     min-width: 44px;
     min-height: 44px;
@@ -456,16 +455,6 @@ input[type="text"]:focus { outline: 2px solid var(--primary); outline-offset: 1p
 }
 .board-end.fit { opacity: 1; }
 .board-end.fit:active { transform: translate(-50%, -50%) scale(0.96); }
-.legacy-square { display: flex; flex-direction: column; padding: 12px; }
-.chain-linear {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    gap: 4px;
-    min-height: 76px;
-    overflow-x: auto;
-    padding: 8px 2px;
-}
 
 /* domino graphics */
 .domino {

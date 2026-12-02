@@ -35,8 +35,12 @@ import { fileURLToPath } from 'node:url';
 
 const CLIENT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = process.env.FASTPLAY_DIST || path.join(CLIENT, 'dist');
-const WS = process.env.FASTPLAY_WS || 'ws://127.0.0.1:8080/ws';
-const CUSTOM_WS = process.env.FASTPLAY_WS ? WS : null;
+const DEFAULT_WS = 'ws://127.0.0.1:8080/ws';
+const WS = process.env.FASTPLAY_WS || DEFAULT_WS;
+// Actions sets FASTPLAY_WS explicitly even when it equals the browser's
+// guessed URL. That is still a default: the app correctly leaves it out of
+// localStorage. Only a different endpoint needs custom-URL setup/assertions.
+const CUSTOM_WS = WS === DEFAULT_WS ? null : WS;
 const PORT = Number(process.env.FASTPLAY_PORT || 8081);
 const CHROME = process.env.FASTPLAY_CHROME || 'chromium';
 const ROOM = 'cdp' + Math.random().toString(36).slice(2, 6);

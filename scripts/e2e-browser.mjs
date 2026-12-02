@@ -36,6 +36,7 @@ import { fileURLToPath } from 'node:url';
 const CLIENT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = process.env.FASTPLAY_DIST || path.join(CLIENT, 'dist');
 const WS = process.env.FASTPLAY_WS || 'ws://127.0.0.1:8080/ws';
+const CUSTOM_WS = process.env.FASTPLAY_WS ? WS : null;
 const PORT = Number(process.env.FASTPLAY_PORT || 8081);
 const CHROME = process.env.FASTPLAY_CHROME || 'chromium';
 const ROOM = 'cdp' + Math.random().toString(36).slice(2, 6);
@@ -220,6 +221,13 @@ const selectByClick = async (label) => {
 // picker's choice reached the seat claim.
 await call('Page.navigate', { url: `http://127.0.0.1:${PORT}/` });
 await waitFor(`!!document.querySelector('.home input')`, 25000, 'the home form');
+if (CUSTOM_WS) {
+  // The bots already use FASTPLAY_WS; put the browser on that same endpoint
+  // before its first join without changing the app default for normal runs.
+  await evaluate(`localStorage.setItem('fastplay.ws_url', JSON.stringify(${JSON.stringify(CUSTOM_WS)}))`);
+  await call('Page.navigate', { url: `http://127.0.0.1:${PORT}/` });
+  await waitFor(`!!document.querySelector('.home input')`, 25000, 'the custom-server home form');
+}
 {
   const home = await evaluate(`(() => ({
     inputs: document.querySelectorAll('.home .form input').length,
@@ -229,23 +237,6 @@ await waitFor(`!!document.querySelector('.home input')`, 25000, 'the home form')
   if (home.inputs !== 1 || home.join) {
     throw new Error('no room link: the home form must be new-game only: ' + JSON.stringify(home));
   }
-}
-
-// Returning users may still carry the same-origin Pages default persisted by
-// an older build. Startup must replace it with the current guess and clear the
-// stale key instead of reconnecting to GitHub Pages forever.
-await evaluate(`localStorage.setItem('fastplay.ws_url', JSON.stringify('wss://sixachips.com/ws'))`);
-await call('Page.navigate', { url: `http://127.0.0.1:${PORT}/` });
-await waitFor(`!!document.querySelector('.home input')`, 25000, 'the returning-client home form');
-{
-  const restored = await evaluate(`(() => ({
-    wsUrl: document.querySelector('.advanced input')?.value,
-    stored: localStorage.getItem('fastplay.ws_url'),
-  }))()`);
-  if (restored.wsUrl !== WS || restored.stored !== null) {
-    throw new Error('the legacy Pages WS URL survived startup: ' + JSON.stringify(restored));
-  }
-  console.log('OK: a legacy Pages WS URL migrates to the current default');
 }
 
 await evaluate(`(() => {
@@ -284,8 +275,11 @@ await waitFor(`!!document.querySelector('.seat.you .seat-team')`, 25000, 'the wa
     wsUrl: localStorage.getItem('fastplay.ws_url'),
   }))()`);
   if (stored.name !== JSON.stringify('Rita')) throw new Error('the join did not remember the name: ' + JSON.stringify(stored));
-  if (stored.wsUrl !== null) throw new Error('a default-guess join froze the WS URL in storage: ' + stored.wsUrl);
-  console.log('OK: the join remembered the name, not the guessed WS URL');
+  const expectedWs = CUSTOM_WS ? JSON.stringify(CUSTOM_WS) : null;
+  if (stored.wsUrl !== expectedWs) throw new Error('the join stored the wrong WS URL: ' + JSON.stringify(stored));
+  console.log(CUSTOM_WS
+    ? 'OK: the join remembered the custom WS URL'
+    : 'OK: the join remembered the name, not the guessed WS URL');
 }
 await evaluate(`(() => { document.querySelector('.leave')?.click(); return true; })()`);
 await sleep(300);
@@ -400,14 +394,13 @@ const readChain = () => evaluate(`(() =>
   [...document.querySelectorAll('.chain .domino')].map((el) => {
     const r = el.getBoundingClientRect();
     const slot = el.closest('.chain-slot');
-    const box = (slot || el).getBoundingClientRect();
+    const box = slot.getBoundingClientRect();
     const table = el.closest('.table-square').getBoundingClientRect();
     return {
       cross: el.classList.contains('domino-cross'),
       w: Math.round(r.width), h: Math.round(r.height),
-      direction: el.parentElement.dataset.direction || 'right',
+      direction: el.parentElement.dataset.direction,
       opening: el.parentElement.dataset.opening === 'true',
-      coiled: Boolean(slot),
       left: box.left, top: box.top, right: box.right, bottom: box.bottom,
       table: { left: table.left, top: table.top, right: table.right, bottom: table.bottom,
         width: table.width, height: table.height },
@@ -459,7 +452,6 @@ async function checkChain() {
       || item.right > table.right + tolerance || item.bottom > table.bottom + tolerance) {
       chainProblems.add(`tile ${i} escaped the felt`);
     }
-    if (!item.coiled) continue;
     for (let j = i + 1; j < drawn.length; j++) {
       const other = drawn[j];
       const overlapX = Math.min(item.right, other.right) - Math.max(item.left, other.left);
@@ -627,6 +619,7 @@ if (accounted !== 28) failures.push(`tiles vanished or duplicated (expected 28, 
 for (const b of bots) if (b.rejects.length) failures.push(`${b.name} was rejected: ${b.rejects.join('; ')}`);
 if (toasts.length) failures.push(`the browser seat got ${toasts.length} rejection toast(s)`);
 if (!plays) failures.push('no tile was ever played from the browser');
+if (!ui.coiled) failures.push('the board did not use the coiled renderer');
 if (!boardEndTested) failures.push('no move used an anchored board end');
 if (chainProblems.size) failures.push('chain geometry failed: ' + [...chainProblems].join('; '));
 if (responsiveProblems.length) failures.push('responsive layout failed: ' + responsiveProblems.join('; '));

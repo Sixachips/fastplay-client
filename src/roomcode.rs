@@ -55,21 +55,6 @@ const DOMINO_SERVER_WS: &str = "wss://domino.sixachips.com/ws";
 /// Hosts that serve this client from GitHub Pages.
 const PAGES_HOSTS: &[&str] = &["sixachips.com", "www.sixachips.com", "sixachips.github.io"];
 
-/// Same-origin defaults saved by builds before Pages clients used the
-/// dedicated game server. GitHub Pages cannot proxy these endpoints.
-const LEGACY_PAGES_WS_URLS: &[&str] = &[
-    "ws://sixachips.com/ws",
-    "wss://sixachips.com/ws",
-    "ws://www.sixachips.com/ws",
-    "wss://www.sixachips.com/ws",
-    "ws://sixachips.github.io/ws",
-    "wss://sixachips.github.io/ws",
-];
-
-pub(crate) fn is_legacy_pages_ws_url(url: &str) -> bool {
-    LEGACY_PAGES_WS_URLS.contains(&url)
-}
-
 /// Best guess for the server's WebSocket endpoint given where the page is
 /// served from:
 ///  * the dedicated game server (`wss://domino.sixachips.com/ws`) when the

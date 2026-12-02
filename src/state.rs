@@ -352,8 +352,8 @@ pub fn initial() -> AppState {
     }
 }
 
-/// Restore a custom server address without letting a default saved by an old
-/// build override the current host-specific endpoint forever.
+/// Restore a custom server address, but re-guess when the remembered value is
+/// merely the current host-specific default.
 fn initial_ws_url() -> String {
     let guess = crate::roomcode::guess_ws_url();
     match LocalStorage::get::<String>(WS_URL_KEY) {
@@ -391,10 +391,10 @@ pub fn persist_inputs(name: &str, ws_url: &str, team: Option<u8>) {
 }
 
 /// The server URL worth remembering across reloads: a custom address
-/// survives, while current defaults and obsolete same-origin Pages defaults
-/// do not — reloads re-guess, so default users follow hosting migrations.
+/// survives, while the guessed default does not — reloads re-guess, so
+/// default users keep following the fresh guess instead of a frozen copy.
 fn remembered_ws_url<'a>(ws_url: &'a str, guess: &str) -> Option<&'a str> {
-    (ws_url != guess && !crate::roomcode::is_legacy_pages_ws_url(ws_url)).then_some(ws_url)
+    (ws_url != guess).then_some(ws_url)
 }
 
 #[cfg(test)]
@@ -422,21 +422,6 @@ mod tests {
             remembered_ws_url("ws://192.168.1.20:8080/ws", "wss://domino.sixachips.com/ws"),
             Some("ws://192.168.1.20:8080/ws")
         );
-    }
-
-    #[test]
-    fn legacy_pages_server_urls_are_not_restored() {
-        for legacy in [
-            "wss://sixachips.com/ws",
-            "wss://www.sixachips.com/ws",
-            "wss://sixachips.github.io/ws",
-        ] {
-            assert_eq!(
-                remembered_ws_url(legacy, "wss://domino.sixachips.com/ws"),
-                None,
-                "stale Pages endpoint must not override the production server: {legacy}"
-            );
-        }
     }
 
     /// A minimal seated app state for reducer tests. `initial()` touches

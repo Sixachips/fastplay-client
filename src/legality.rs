@@ -72,6 +72,8 @@ mod tests {
         PublicGameState {
             turn: 0,
             board: Vec::new(),
+            opener: 0,
+            opening_index: None,
             left_end: None,
             right_end: None,
             hand_counts: [7; 4],

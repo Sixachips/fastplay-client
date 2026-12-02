@@ -8,7 +8,6 @@
 //! An empty board has no ends to choose between, so the opening tile gets a
 //! single confirm button (the server ignores the side there).
 
-use wasm_bindgen::JsCast;
 use yew::prelude::*;
 
 use crate::legality::{fit, has_playable, open_ends};
@@ -18,7 +17,8 @@ use crate::protocol::{
 };
 use crate::session::SocketState;
 use crate::state::{Msg, ToastKind};
-use crate::view::domino::{Domino, DominoSize};
+use crate::view::board::BoardView;
+use crate::view::domino::{Domino, DominoOrientation, DominoSize};
 use crate::view::TopBar;
 use crate::Api;
 
@@ -170,19 +170,6 @@ pub fn game_view(props: &Props) -> Html {
         Callback::from(move |_: MouseEvent| api.leave())
     };
 
-    // Keep the chain scrolled to the newest end as tiles land.
-    let chain_ref = use_node_ref();
-    {
-        let chain_ref = chain_ref.clone();
-        let len = game.board.len();
-        use_effect_with(len, move |_| {
-            if let Some(node) = chain_ref.get() {
-                let el: web_sys::Element = node.unchecked_into();
-                el.set_scroll_left(el.scroll_width());
-            }
-        });
-    }
-
     let status = if over {
         if game.result.is_some_and(|result| result.is_closed()) {
             "Partida cerrada".to_owned()
@@ -204,9 +191,8 @@ pub fn game_view(props: &Props) -> Html {
         let occupant = room.seats.iter().find(|s| s.seat as usize == seat);
         let count = game.hand_counts.get(seat).copied().unwrap_or(0);
         let active = !over && game.turn == seat;
-        // Seats are placed relative to you: play passes counter-clockwise to
-        // the right-hand neighbour, so the next turn sits east on screen, your
-        // partner sits across, and the seat that played before you sits west.
+        // The partner sits in the middle; the other two players keep their
+        // relative sides, just as they would around a physical table.
         let side = match (seat + 4 - you) % 4 {
             0 => "Tú",
             1 => "Derecha",
@@ -217,67 +203,95 @@ pub fn game_view(props: &Props) -> Html {
             0 | 2 => "team-north-south",
             _ => "team-east-west",
         };
-        html! {
-            <div class={classes!("player", team,
-                active.then_some("active"),
-                (seat == you).then_some("self"),
-                occupant.is_none().then_some("gone"))}>
-                <span class="player-side">{side}</span>
-                <span class="player-name">
-                    { occupant.map(|o| o.name.clone()).unwrap_or_else(|| "—".to_owned()) }
-                </span>
-                <span class="player-count">
-                    { if occupant.is_some() { count.to_string() } else { "✕".to_owned() } }
-                </span>
-            </div>
-        }
-    };
-
-    let end_button = |side: Side, pip: Option<u8>, fits: bool| -> Html {
-        let on_place = on_place.clone();
-        let label = match (side, pip) {
-            (Side::Left, Some(pip)) => format!("◀ {pip}"),
-            (Side::Left, None) => "◀ –".to_owned(),
-            (Side::Right, Some(pip)) => format!("{pip} ▶"),
-            (Side::Right, None) => "– ▶".to_owned(),
+        let name = occupant
+            .map(|o| o.name.clone())
+            .unwrap_or_else(|| "—".to_owned());
+        let seat_label = if occupant.is_some() {
+            format!("{side}: {name}, {count} fichas")
+        } else {
+            format!("{side}: asiento vacío")
         };
         html! {
-            <button class={classes!("end", "end-btn", fits.then_some("fit"))}
-                    disabled={!fits}
-                    onclick={Callback::from(move |_: MouseEvent| on_place.emit(side))}>
-                { label }
-            </button>
+            <div
+                class={classes!("player", team,
+                    active.then_some("active"),
+                    (seat == you).then_some("self"),
+                    occupant.is_none().then_some("gone"))}
+                role="group"
+                aria-label={seat_label}
+            >
+                <span class="player-side">{side}</span>
+                <span class="player-name">{name}</span>
+                <span class="player-count">
+                    if occupant.is_some() {
+                        <span class="player-backs" aria-hidden="true">
+                            { for (0..count).map(|_| html! { <span class="player-back" /> }) }
+                        </span>
+                        <span class="player-count-number">{count}</span>
+                    } else {
+                        {"✕"}
+                    }
+                </span>
+            </div>
         }
     };
 
-    let table = html! {
-        <div class="table">
-            <div class="table-north">{ player_card((you + 2) % 4) }</div>
-            <div class="table-west">{ player_card((you + 3) % 4) }</div>
-            <div class="table-board board card">
-                <div class="ends">
-                    { end_button(Side::Left, game.left_end, fit_left) }
-                    <span class="status">{ &status }</span>
-                    { end_button(Side::Right, game.right_end, fit_right) }
+    let score_target = game.score.target;
+    let score_width = move |points: u16| {
+        if score_target == 0 {
+            0.0
+        } else {
+            f64::from(points.min(score_target)) * 100.0 / f64::from(score_target)
+        }
+    };
+    let score_bar = html! {
+        <div
+            class="match-score"
+            aria-label={format!(
+                "Norte–Sur {} puntos, Oeste–Este {} puntos; objetivo {}",
+                game.score.points[0], game.score.points[1], game.score.target
+            )}
+        >
+            <div class="match-team team-north-south">
+                <div class="match-team-line">
+                    <span class="match-team-name">{"Norte–Sur"}</span>
+                    <strong>{game.score.points[0]}</strong>
                 </div>
-                <div class="chain" ref={chain_ref}>
-                    if game.board.is_empty() {
-                        <div class="chain-empty">{"La mesa está vacía — la primera ficha abre."}</div>
-                    } else {
-                        { for game.board.iter().map(|tile| html! {
-                            <Domino tile={*tile} size={DominoSize::Board}
-                                    crosswise={tile.is_double()} />
-                        }) }
-                    }
+                <div class="score-track" aria-hidden="true">
+                    <span class="score-fill" style={format!("width: {:.2}%", score_width(game.score.points[0]))} />
                 </div>
             </div>
-            <div class="table-east">{ player_card((you + 1) % 4) }</div>
-            <div class="table-south">{ player_card(you) }</div>
+            <span class="match-target">{format!("a {}", game.score.target)}</span>
+            <div class="match-team match-team-right team-east-west">
+                <div class="match-team-line">
+                    <strong>{game.score.points[1]}</strong>
+                    <span class="match-team-name">{"Oeste–Este"}</span>
+                </div>
+                <div class="score-track" aria-hidden="true">
+                    <span class="score-fill" style={format!("width: {:.2}%", score_width(game.score.points[1]))} />
+                </div>
+            </div>
         </div>
     };
+    let seats = html! {
+        <div class="table-seats">
+            <div class="table-west">{ player_card((you + 3) % 4) }</div>
+            <div class="table-north">{ player_card((you + 2) % 4) }</div>
+            <div class="table-east">{ player_card((you + 1) % 4) }</div>
+        </div>
+    };
+    let table = html! {
+        <BoardView
+            game={game.clone()}
+            viewer={you}
+            {fit_left}
+            {fit_right}
+            on_place={on_place.clone()}
+        />
+    };
 
-    // Placement bar: shown while a tile is picked, between board and hand so
-    // the chain stays visible while the end is chosen.
+    // Placement bar: shown while a tile is picked. It floats just above the
+    // hand so opening it never resizes or shifts the felt.
     let place_bar = picked.map(|tile| {
         let open_table = {
             let on_place = on_place.clone();
@@ -313,12 +327,15 @@ pub fn game_view(props: &Props) -> Html {
                             let on_place = on_place.clone();
                             let side = spot.side;
                             let title = match side {
-                                Side::Left => format!("◀ {}", spot.end_pip),
-                                Side::Right => format!("{} ▶", spot.end_pip),
+                                Side::Left => format!("Inicio · {}", spot.end_pip),
+                                Side::Right => format!("Final · {}", spot.end_pip),
                             };
                             html! {
-                                <button class="btn btn-primary place-end"
-                                        onclick={Callback::from(move |_: MouseEvent| on_place.emit(side))}>
+                                <button
+                                    class="btn btn-primary place-end"
+                                    data-end={match side { Side::Left => "left", Side::Right => "right" }}
+                                    onclick={Callback::from(move |_: MouseEvent| on_place.emit(side))}
+                                >
                                     <span class="place-end-pip">{ title }</span>
                                     <span class="place-end-reads">{ format!("se lee {}", spot.reads) }</span>
                                 </button>
@@ -330,9 +347,10 @@ pub fn game_view(props: &Props) -> Html {
         }
     });
 
+    let hand_name = api.state.name_at(you).unwrap_or("Tú").to_owned();
     let hand_row = html! {
         <div class="hand">
-            <div class="hand-label">{format!("Tu mano · {} fichas", hand.len())}</div>
+            <div class="hand-label">{format!("{hand_name} · Tu mano · {} fichas", hand.len())}</div>
             <div class="hand-row">
                 { for hand.iter().map(|t| {
                     let tile = *t;
@@ -342,12 +360,26 @@ pub fn game_view(props: &Props) -> Html {
                         let on_tile = on_tile.clone();
                         Callback::from(move |_: MouseEvent| on_tile.emit(tile))
                     };
+                    let tile_label = if playable {
+                        format!("{tile}, se puede jugar")
+                    } else {
+                        format!("{tile}, no encaja ahora")
+                    };
                     html! {
-                        <button class={classes!("hand-tile",
-                            playable.then_some("playable"),
-                            picked_tile.then_some("picked"))}
-                            onclick={on}>
-                            <Domino tile={tile} size={DominoSize::Hand} />
+                        <button
+                            class={classes!("hand-tile",
+                                playable.then_some("playable"),
+                                (my_turn && !playable).then_some("unplayable"),
+                                picked_tile.then_some("picked"))}
+                            onclick={on}
+                            aria-label={tile_label}
+                            aria-pressed={picked_tile.to_string()}
+                        >
+                            <Domino
+                                {tile}
+                                size={DominoSize::Hand}
+                                orientation={DominoOrientation::Vertical}
+                            />
                         </button>
                     }
                 }) }
@@ -469,9 +501,16 @@ pub fn game_view(props: &Props) -> Html {
             <TopBar api={api.clone()} />
             { offline }
             <div class="page game">
+                { score_bar }
+                { seats }
                 { table }
-                { place_bar.unwrap_or_default() }
-                { hand_row }
+                <div class="hand-area">
+                    { place_bar.unwrap_or_default() }
+                    <div class="status-line" role="status" aria-live="polite">
+                        <span class={classes!("status", my_turn.then_some("your-turn"))}>{status}</span>
+                    </div>
+                    { hand_row }
+                </div>
                 { reveal_panel }
                 { actions }
             </div>

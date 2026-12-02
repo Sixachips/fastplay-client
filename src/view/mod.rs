@@ -1,5 +1,6 @@
 //! View modules plus the shared top bar.
 
+pub mod board;
 pub mod domino;
 pub mod game;
 pub mod home;

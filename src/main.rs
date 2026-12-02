@@ -1,5 +1,6 @@
 /// fastPlay client root: mounts the app, owns the WebSocket session, and
 /// routes between the home / room / game screens.
+mod chain_layout;
 mod legality;
 mod protocol;
 mod roomcode;

@@ -13,14 +13,16 @@
 //   • Cancel puts the tile back without playing it
 //   • the hand stays in step with the server for the whole game
 //   • Pass is reachable exactly when nothing fits
-//   • a double lies across the chain while every other tile keeps its length
-//     with it — class and the box it was drawn into, tile by tile
+//   • doubles lie across their arm and other tiles along it, around corners
+//   • coiled tiles stay on the square felt without overlapping
+//   • an anchored board end sends the same move as the placement bar
+//   • portrait, phone-landscape, and desktop layouts keep 44px tap targets
 //
 //   cd server && cargo run                 # ws://127.0.0.1:8080/ws
 //   cd client && trunk build               # writes client/dist
 //   node client/scripts/e2e-browser.mjs
 //
-// Set FASTPLAY_SHOT=/path.png to keep a screenshot of the finished table.
+// Set FASTPLAY_SHOT=/path.png for portrait, landscape, and desktop screenshots.
 //
 // Exit code 0 means a full game was played through the UI with no rejection on
 // any seat and all 28 tiles accounted for.
@@ -192,6 +194,9 @@ const waitFor = async (expression, ms, what) => {
 
 await call('Runtime.enable');
 await call('Page.enable');
+await call('Emulation.setDeviceMetricsOverride', {
+  width: 390, height: 844, deviceScaleFactor: 1, mobile: true,
+});
 
 // Type into the home form like a finger would. The DOM may catch up to the
 // click a frame later, so fall back to polling before judging a tap.
@@ -352,8 +357,10 @@ const readUi = () => evaluate(`(() => ({
   picked: document.querySelectorAll('.hand-tile.picked').length,
   bar: !!document.querySelector('.place-bar'),
   barEnds: document.querySelectorAll('.place-end').length,
+  boardEndsFit: document.querySelectorAll('.end-btn.fit').length,
   openTable: [...document.querySelectorAll('.place-row .btn')].some((b) => b.textContent.includes('Abrir la mesa')),
   board: document.querySelectorAll('.chain .domino').length,
+  coiled: Boolean(document.querySelector('.chain-slot')),
   status: document.querySelector('.status')?.textContent,
   over: !!document.querySelector('.banner'),
   reveal: !!document.querySelector('.reveal'),
@@ -365,21 +372,35 @@ const readUi = () => evaluate(`(() => ({
 
 let picks = 0, plays = 0, passes = 0, nudges = 0;
 let cancelTested = false;
+let boardEndTested = false;
+const logicalEndsUsed = new Set();
 const toasts = [];
 
-// How the page actually drew the chain: which tiles were stood up, and the box
-// each one ended with.
+// How the page actually drew the chain: orientation relative to each arm's
+// travel, plus the untransformed slot geometry used for overlap/bounds checks.
 const readChain = () => evaluate(`(() =>
   [...document.querySelectorAll('.chain .domino')].map((el) => {
     const r = el.getBoundingClientRect();
-    return { cross: el.classList.contains('domino-cross'), w: Math.round(r.width), h: Math.round(r.height) };
+    const slot = el.closest('.chain-slot');
+    const box = (slot || el).getBoundingClientRect();
+    const table = el.closest('.table-square').getBoundingClientRect();
+    return {
+      cross: el.classList.contains('domino-cross'),
+      w: Math.round(r.width), h: Math.round(r.height),
+      direction: el.parentElement.dataset.direction || 'right',
+      opening: el.parentElement.dataset.opening === 'true',
+      coiled: Boolean(slot),
+      left: box.left, top: box.top, right: box.right, bottom: box.bottom,
+      table: { left: table.left, top: table.top, right: table.right, bottom: table.bottom,
+        width: table.width, height: table.height },
+    };
   })
 )()`);
 
-// A double lies across the chain; every other tile keeps its length with it.
-// The bot seats hold the same snapshot the page rendered, so once both show the
-// same number of tiles they have to agree tile by tile — a chain that is still
-// catching up with the wire is skipped, not failed.
+// A double lies across its arm; other tiles run along it. On a coiled board
+// that depends on the arm's direction, not on a global horizontal rule. The
+// opening tile is the spinner, so it is crosswise to the first arm as well.
+// Bot snapshots tell us when the DOM is caught up and safe to compare.
 let sawDouble = false;
 const chainProblems = new Set();
 async function checkChain() {
@@ -392,12 +413,42 @@ async function checkChain() {
     const cross = tile.left === tile.right;
     if (cross) sawDouble = true;
     const spot = `tile ${i} (${tile.left}|${tile.right})`;
-    if (drawn[i].cross !== cross) {
-      chainProblems.add(`${spot} drawn ${drawn[i].cross ? 'crosswise' : 'lengthwise'}`);
-    } else if (cross ? drawn[i].h <= drawn[i].w : drawn[i].w <= drawn[i].h) {
-      chainProblems.add(`${spot} drawn ${drawn[i].cross ? 'crosswise' : 'lengthwise'} but its box is ${drawn[i].w}×${drawn[i].h}`);
+    const item = drawn[i];
+    if (item.cross !== cross) {
+      chainProblems.add(`${spot} drawn ${item.cross ? 'crosswise' : 'lengthwise'}`);
+      return;
+    }
+    const travelHorizontal = item.direction === 'left' || item.direction === 'right';
+    const perpendicular = cross || item.opening;
+    const expectWider = perpendicular ? !travelHorizontal : travelHorizontal;
+    const wider = item.w > item.h;
+    const taller = item.h > item.w;
+    if ((expectWider && !wider) || (!expectWider && !taller)) {
+      chainProblems.add(`${spot} direction ${item.direction}, crosswise ${perpendicular}, box ${item.w}×${item.h}`);
     }
   });
+
+  // Slot boxes do not include the last-played transform, so a landing
+  // animation cannot produce a transient overlap or out-of-felt failure.
+  for (let i = 0; i < drawn.length; i++) {
+    const item = drawn[i];
+    const table = item.table;
+    const tolerance = 1;
+    if (Math.abs(table.width - table.height) > 2) {
+      chainProblems.add(`table is not square: ${table.width}×${table.height}`);
+    }
+    if (item.left < table.left - tolerance || item.top < table.top - tolerance
+      || item.right > table.right + tolerance || item.bottom > table.bottom + tolerance) {
+      chainProblems.add(`tile ${i} escaped the felt`);
+    }
+    if (!item.coiled) continue;
+    for (let j = i + 1; j < drawn.length; j++) {
+      const other = drawn[j];
+      const overlapX = Math.min(item.right, other.right) - Math.max(item.left, other.left);
+      const overlapY = Math.min(item.bottom, other.bottom) - Math.max(item.top, other.top);
+      if (overlapX > 1 && overlapY > 1) chainProblems.add(`tiles ${i} and ${j} overlap`);
+    }
+  }
 }
 const deadline = Date.now() + 150000;
 
@@ -437,6 +488,9 @@ while (Date.now() < deadline) {
         if (mid.board !== ui.board) throw new Error('picking a tile already played it');
         if (!mid.bar) throw new Error('a picked tile showed no placement bar');
         if (mid.barEnds === 0 && !mid.openTable) throw new Error('the placement bar had no way to place');
+        if (mid.barEnds > 0 && mid.boardEndsFit !== mid.barEnds) {
+          throw new Error(`board/placement end mismatch: ${mid.boardEndsFit} vs ${mid.barEnds}`);
+        }
       } else if (mid.toastWarn) {
         nudges++; // a tile that fits nowhere explains itself instead of dying silently
       } else {
@@ -445,13 +499,22 @@ while (Date.now() < deadline) {
       continue;
     }
 
-    // Confirm the pick and check the two things that must happen together.
-    await evaluate(`(() => {
-      const b = document.querySelector('.place-end')
+    // Confirm through a real anchored board end once, then alternate the
+    // placement-bar ends when a tile fits both. Both routes must send the same
+    // move and keep board/hand accounting in step.
+    const useBoardEnd = !boardEndTested && ui.boardEndsFit > 0;
+    const usedEnd = await evaluate(`(() => {
+      const boardEnd = document.querySelector('.end-btn.fit');
+      const ends = [...document.querySelectorAll('.place-end')];
+      const b = ${useBoardEnd ? 'boardEnd' : `ends[${plays} % Math.max(ends.length, 1)]`}
         || [...document.querySelectorAll('.place-row .btn')].find((x) => x.textContent.includes('Abrir la mesa'));
+      if (!b) throw new Error('no enabled end to confirm');
+      const end = b.dataset.end || null;
       b.click();
-      return true;
+      return end;
     })()`);
+    if (usedEnd) logicalEndsUsed.add(usedEnd);
+    boardEndTested ||= useBoardEnd;
     await sleep(400);
     const after = await readUi();
     // The board may have grown by more than one: the bot seats play the moment
@@ -484,15 +547,54 @@ await checkChain();
 const botTiles = bots.reduce((n, b) => n + b.hand.length, 0);
 const accounted = ui.board + botTiles + ui.tiles;
 
-// An optional PNG of the finished table, for eyeballing how it was drawn.
-if (process.env.FASTPLAY_SHOT) {
-  const shot = await call('Page.captureScreenshot', { format: 'png' });
-  fs.writeFileSync(process.env.FASTPLAY_SHOT, Buffer.from(shot.result?.data || '', 'base64'));
-  console.log('screenshot:', process.env.FASTPLAY_SHOT);
+// Check the three reference screen shapes. FASTPLAY_SHOT keeps the portrait
+// path exactly as requested and writes landscape/desktop variants beside it.
+const responsiveProblems = [];
+const viewports = [
+  { width: 390, height: 844, mobile: true, name: '390x844' },
+  { width: 844, height: 390, mobile: true, name: '844x390' },
+  { width: 1440, height: 900, mobile: false, name: '1440x900' },
+];
+for (const viewport of viewports) {
+  await call('Emulation.setDeviceMetricsOverride', {
+    width: viewport.width, height: viewport.height,
+    deviceScaleFactor: 1, mobile: viewport.mobile,
+  });
+  await sleep(250);
+  await checkChain();
+  const problems = await evaluate(`(() => {
+    const out = [];
+    const table = document.querySelector('.table-square')?.getBoundingClientRect();
+    if (!table) return ['no felt table'];
+    if (Math.abs(table.width - table.height) > 2) out.push('felt is not square');
+    if (table.left < -1 || table.right > innerWidth + 1) out.push('felt escapes the viewport');
+    if (document.documentElement.scrollWidth > innerWidth + 1) out.push('page overflows horizontally');
+    if (document.querySelectorAll('.table-seats .player').length !== 3) out.push('not exactly three opponent seats');
+    for (const el of document.querySelectorAll('.hand-tile, .board-end')) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 43.5 || r.height < 43.5) out.push('undersized touch target: ' + el.className);
+    }
+    return out;
+  })()`);
+  responsiveProblems.push(...problems.map((problem) => `${viewport.name}: ${problem}`));
+  if (process.env.FASTPLAY_SHOT) {
+    const shot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    const requested = process.env.FASTPLAY_SHOT;
+    const filename = viewport.name === '390x844'
+      ? requested
+      : requested.replace(/\.png$/i, `-${viewport.name}.png`);
+    fs.writeFileSync(filename, Buffer.from(shot.result?.data || '', 'base64'));
+    console.log('screenshot:', filename);
+  }
 }
+await call('Emulation.setDeviceMetricsOverride', {
+  width: 390, height: 844, deviceScaleFactor: 1, mobile: true,
+});
+await sleep(200);
 
 console.log('room:', ROOM);
 console.log('browser seat — picks:', picks, 'plays:', plays, 'passes:', passes, 'unplayable taps:', nudges, 'cancel tested:', cancelTested);
+console.log('placement — anchored board end tested:', boardEndTested, 'logical ends used:', [...logicalEndsUsed].join(', ') || 'none');
 console.log('final screen:', JSON.stringify(ui));
 for (const b of bots) console.log(`  ${b.name} (seat ${b.you}): hand ${b.hand.length}, rejections ${JSON.stringify(b.rejects)}`);
 console.log(`tile conservation: board ${ui.board} + bots ${botTiles} + browser ${ui.tiles} = ${accounted}`);
@@ -507,7 +609,9 @@ if (accounted !== 28) failures.push(`tiles vanished or duplicated (expected 28, 
 for (const b of bots) if (b.rejects.length) failures.push(`${b.name} was rejected: ${b.rejects.join('; ')}`);
 if (toasts.length) failures.push(`the browser seat got ${toasts.length} rejection toast(s)`);
 if (!plays) failures.push('no tile was ever played from the browser');
-if (chainProblems.size) failures.push('the chain drew a tile the wrong way: ' + [...chainProblems].join('; '));
+if (!boardEndTested) failures.push('no move used an anchored board end');
+if (chainProblems.size) failures.push('chain geometry failed: ' + [...chainProblems].join('; '));
+if (responsiveProblems.length) failures.push('responsive layout failed: ' + responsiveProblems.join('; '));
 
 // A blocked game must notify and reveal on both sides of the wire; a game
 // won by playing out must not.

@@ -587,6 +587,8 @@ mod tests {
         PublicGameState {
             turn,
             board: board.to_vec(),
+            opener: 0,
+            opening_index: None,
             left_end: board.first().map(|t| t.left),
             right_end: board.last().map(|t| t.right),
             hand_counts: counts,

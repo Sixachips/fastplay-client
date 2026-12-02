@@ -1,7 +1,7 @@
 //! A domino drawn as two pip squares, pure CSS (3×3 dot grids).
 //!
-//! `crosswise` stands the tile up at 90° so it lies across the row — what the
-//! table does with a double.
+//! Board tiles can run in any direction. Their pips rotate with the tile face,
+//! while `crosswise` remains a semantic marker for doubles across the chain.
 
 use yew::prelude::*;
 
@@ -9,10 +9,16 @@ use crate::protocol::PublicTile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DominoSize {
-    /// Slightly smaller than the board tiles, in the player's hand.
+    /// A larger, upright tile in the player's hand.
     Hand,
-    /// A tile on the table.
+    /// A tile on the table or in a placement preview.
     Board,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DominoOrientation {
+    Horizontal,
+    Vertical,
 }
 
 #[derive(Properties, PartialEq)]
@@ -20,11 +26,14 @@ pub struct Props {
     pub tile: PublicTile,
     #[prop_or(DominoSize::Board)]
     pub size: DominoSize,
-    /// Turn the tile end over end so it stands across the row — how a double
-    /// sits on a real table. Asked for by the board chain only; tiles still in
-    /// a hand, and the one being held over the placement bar, stay lengthwise.
+    #[prop_or(DominoOrientation::Horizontal)]
+    pub orientation: DominoOrientation,
+    /// Whether this double lies across the chain. Orientation is separate:
+    /// doubles are upright on a horizontal run and flat on a vertical one.
     #[prop_or(false)]
     pub crosswise: bool,
+    #[prop_or(false)]
+    pub highlight: bool,
     #[prop_or_default]
     pub classes: Classes,
 }
@@ -43,8 +52,28 @@ fn pattern(pips: u8) -> &'static [u8] {
     }
 }
 
-fn half(pips: u8) -> Html {
-    let dots = pattern(pips);
+/// Rotate a pattern clockwise. A horizontal six therefore reads as three
+/// columns by two rows, rather than keeping the upright tile's pip geometry.
+fn face_pattern(pips: u8, rotated: bool) -> Vec<u8> {
+    let cells = pattern(pips);
+    if !rotated {
+        return cells.to_vec();
+    }
+    let mut rotated: Vec<_> = cells
+        .iter()
+        .map(|cell| {
+            let index = cell - 1;
+            let row = index / 3;
+            let column = index % 3;
+            column * 3 + (2 - row) + 1
+        })
+        .collect();
+    rotated.sort_unstable();
+    rotated
+}
+
+fn half(pips: u8, orientation: DominoOrientation) -> Html {
+    let dots = face_pattern(pips, orientation == DominoOrientation::Horizontal);
     html! {
         <div class="domino-half">
             { for (1..=9).map(|cell| html! {
@@ -60,16 +89,38 @@ pub fn domino(props: &Props) -> Html {
         DominoSize::Hand => "domino-hand",
         DominoSize::Board => "domino-board",
     };
+    let orientation_class = match props.orientation {
+        DominoOrientation::Horizontal => "domino-horizontal",
+        DominoOrientation::Vertical => "domino-vertical",
+    };
     html! {
-        <div class={classes!(
-            "domino",
-            size_class,
-            props.crosswise.then_some("domino-cross"),
-            props.classes.clone()
-        )}>
-            { half(props.tile.left) }
+        <div
+            class={classes!(
+                "domino",
+                size_class,
+                orientation_class,
+                props.crosswise.then_some("domino-cross"),
+                props.highlight.then_some("domino-highlight"),
+                props.classes.clone()
+            )}
+            role="img"
+            aria-label={props.tile.to_string()}
+        >
+            { half(props.tile.left, props.orientation) }
             <div class="domino-sep" />
-            { half(props.tile.right) }
+            { half(props.tile.right, props.orientation) }
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn horizontal_pips_turn_with_the_tile_face() {
+        assert_eq!(face_pattern(6, true), [1, 2, 3, 7, 8, 9]);
+        assert_eq!(face_pattern(2, true), [3, 7]);
+        assert_eq!(face_pattern(6, false), [1, 3, 4, 6, 7, 9]);
     }
 }

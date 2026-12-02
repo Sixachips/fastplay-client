@@ -230,6 +230,15 @@ pub struct PublicGameState {
     pub turn: usize,
     /// Played tiles, left to right, physically oriented.
     pub board: Vec<PublicTile>,
+    /// Seat that opened this hand. Defaults to zero only so snapshots from a
+    /// legacy server remain readable; coiled layout also requires the index.
+    #[serde(default)]
+    pub opener: usize,
+    /// Position of the opening tile in `board`, or `None` on an empty board.
+    /// A legacy server omits this, in which case the client keeps its linear
+    /// renderer instead of guessing where the two arms should meet.
+    #[serde(default)]
+    pub opening_index: Option<usize>,
     /// Pip facing the outside of the board's left end.
     pub left_end: Option<u8>,
     /// Pip facing the outside of the board's right end.
@@ -365,6 +374,45 @@ mod tests {
             json,
             r#"{"seat":3,"player_id":7,"name":"Bob","table_side":"east","team":1,"ready":true}"#
         );
+    }
+
+    /// Opening geometry is additive wire metadata. A current server may omit
+    /// it while the new server sends it on every snapshot.
+    #[test]
+    fn opening_geometry_is_optional_when_deserializing_a_snapshot() {
+        let with_geometry = serde_json::json!({
+            "turn": 2,
+            "board": [{"left": 6, "right": 6}],
+            "left_end": 6,
+            "right_end": 6,
+            "hand_counts": [6, 7, 7, 7],
+            "opening_tile": null,
+            "consecutive_passes": 0,
+            "result": null,
+            "score": {"points": [0, 0], "target": 100, "winner_team": null, "over": false},
+            "opener": 1,
+            "opening_index": 0
+        });
+        let state: PublicGameState =
+            serde_json::from_value(with_geometry).expect("snapshot with opening geometry");
+        assert_eq!(state.opener, 1);
+        assert_eq!(state.opening_index, Some(0));
+
+        let without_geometry = serde_json::json!({
+            "turn": 2,
+            "board": [{"left": 6, "right": 6}],
+            "left_end": 6,
+            "right_end": 6,
+            "hand_counts": [6, 7, 7, 7],
+            "opening_tile": null,
+            "consecutive_passes": 0,
+            "result": null,
+            "score": {"points": [0, 0], "target": 100, "winner_team": null, "over": false}
+        });
+        let state: PublicGameState =
+            serde_json::from_value(without_geometry).expect("legacy snapshot without geometry");
+        assert_eq!(state.opener, 0);
+        assert_eq!(state.opening_index, None);
     }
 
     /// The board chain draws doubles across the row, so the check must follow

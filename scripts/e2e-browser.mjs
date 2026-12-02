@@ -230,6 +230,24 @@ await waitFor(`!!document.querySelector('.home input')`, 25000, 'the home form')
     throw new Error('no room link: the home form must be new-game only: ' + JSON.stringify(home));
   }
 }
+
+// Returning users may still carry the same-origin Pages default persisted by
+// an older build. Startup must replace it with the current guess and clear the
+// stale key instead of reconnecting to GitHub Pages forever.
+await evaluate(`localStorage.setItem('fastplay.ws_url', JSON.stringify('wss://sixachips.com/ws'))`);
+await call('Page.navigate', { url: `http://127.0.0.1:${PORT}/` });
+await waitFor(`!!document.querySelector('.home input')`, 25000, 'the returning-client home form');
+{
+  const restored = await evaluate(`(() => ({
+    wsUrl: document.querySelector('.advanced input')?.value,
+    stored: localStorage.getItem('fastplay.ws_url'),
+  }))()`);
+  if (restored.wsUrl !== WS || restored.stored !== null) {
+    throw new Error('the legacy Pages WS URL survived startup: ' + JSON.stringify(restored));
+  }
+  console.log('OK: a legacy Pages WS URL migrates to the current default');
+}
+
 await evaluate(`(() => {
   const set = (el, v) => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);

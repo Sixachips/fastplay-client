@@ -337,8 +337,7 @@ pub fn initial() -> AppState {
     AppState {
         name: LocalStorage::get::<String>(NAME_KEY).unwrap_or_default(),
         room_input: crate::roomcode::room_from_url().unwrap_or_default(),
-        ws_url: LocalStorage::get::<String>(WS_URL_KEY)
-            .unwrap_or_else(|_| crate::roomcode::guess_ws_url()),
+        ws_url: initial_ws_url(),
         team: LocalStorage::get::<u8>(TEAM_KEY)
             .ok()
             .filter(|team| *team < 2),
@@ -350,6 +349,20 @@ pub fn initial() -> AppState {
         reveal: None,
         toast: None,
         toast_nonce: 0,
+    }
+}
+
+/// Restore a custom server address without letting a default saved by an old
+/// build override the current host-specific endpoint forever.
+fn initial_ws_url() -> String {
+    let guess = crate::roomcode::guess_ws_url();
+    match LocalStorage::get::<String>(WS_URL_KEY) {
+        Ok(stored) if remembered_ws_url(&stored, &guess).is_some() => stored,
+        Ok(_) => {
+            LocalStorage::delete(WS_URL_KEY);
+            guess
+        }
+        Err(_) => guess,
     }
 }
 
@@ -378,10 +391,10 @@ pub fn persist_inputs(name: &str, ws_url: &str, team: Option<u8>) {
 }
 
 /// The server URL worth remembering across reloads: a custom address
-/// survives, while the guessed default does not — reloads re-guess, so
-/// default users keep following the fresh guess instead of a frozen copy.
+/// survives, while current defaults and obsolete same-origin Pages defaults
+/// do not — reloads re-guess, so default users follow hosting migrations.
 fn remembered_ws_url<'a>(ws_url: &'a str, guess: &str) -> Option<&'a str> {
-    (ws_url != guess).then_some(ws_url)
+    (ws_url != guess && !crate::roomcode::is_legacy_pages_ws_url(ws_url)).then_some(ws_url)
 }
 
 #[cfg(test)]
@@ -409,6 +422,21 @@ mod tests {
             remembered_ws_url("ws://192.168.1.20:8080/ws", "wss://domino.sixachips.com/ws"),
             Some("ws://192.168.1.20:8080/ws")
         );
+    }
+
+    #[test]
+    fn legacy_pages_server_urls_are_not_restored() {
+        for legacy in [
+            "wss://sixachips.com/ws",
+            "wss://www.sixachips.com/ws",
+            "wss://sixachips.github.io/ws",
+        ] {
+            assert_eq!(
+                remembered_ws_url(legacy, "wss://domino.sixachips.com/ws"),
+                None,
+                "stale Pages endpoint must not override the production server: {legacy}"
+            );
+        }
     }
 
     /// A minimal seated app state for reducer tests. `initial()` touches
